@@ -1,0 +1,65 @@
+---
+description: Project context and architecture for the dependency-scope-tagger CLI tool
+alwaysApply: true
+---
+
+# dependency-scope-tagger
+
+Python 3.10+ CLI tool that scans npm packages stored in JFrog Artifactory local repositories, classifies them as **upstream** (public/OSS) or **internal** (proprietary), and can apply exclude patterns to virtual repos to prevent dependency confusion attacks.
+
+## Architecture
+
+```
+check.py               CLI entry point (argparse, orchestration)
+artifactory_client.py  REST client (jf CLI or direct HTTP with token)
+artifacts.py           AQL fetching, npm name parsing (6-tier resolution), property cleanup
+classifier.py          upstream/internal classification engine
+scanner.py             Orchestrates remote lookups + classification
+npm_utils.py           npmjs.org / npm metadata utilities
+report.py              JSON report builder + suggested exclude patterns
+summary.py             Text & markdown report formatter (EN/FR executive summary)
+models.py              Typed dataclasses (ParsedArtifact, ArtifactResult, ScanReport, etc.)
+constants.py           Shared constants
+log_util.py            Logging helpers
+```
+
+## Connection modes
+
+1. **JFrog CLI**: `--server-id psemea` (uses `jf rt curl` under the hood)
+2. **Direct HTTP**: `--platform-url https://instance.jfrog.io --token $JFROG_ACCESS_TOKEN`
+3. **Basic auth**: `--platform-url ... --user admin --password pass`
+
+## Key commands
+
+```bash
+# Scan and print report
+python3 check.py --server-id psemea --virtual my-npm --all-locals --summary
+
+# Save markdown + JSON reports
+python3 check.py --server-id psemea --virtual my-npm --all-locals \
+  --summary-md reports/rapport.md -o reports/rapport.json
+
+# Preview exclude patterns (dry-run)
+python3 check.py --server-id psemea --virtual my-npm --all-locals \
+  --apply-excludes --dry-run --summary
+
+# Apply exclude patterns to virtual repos
+python3 check.py --server-id psemea --virtual my-npm --all-locals --apply-excludes
+```
+
+## How classification works
+
+1. Fetch `.tgz` artifacts from local repos via AQL
+2. Parse npm package name+version (properties → path → storage API → npm API → tarball)
+3. Check against Artifactory remote cache and optionally registry.npmjs.org
+4. Classify: found on public registry = `upstream`, not found = `internal`
+5. `--internal-pattern '@scope/*'` forces known scopes as internal (optional shortcut)
+
+## Exclude patterns mechanism
+
+`--apply-excludes` sets `externalDependenciesEnabled: true` on virtual repos and adds `!pattern` entries to `externalDependenciesPatterns`, blocking internal package names from being resolved via public npm registries. Idempotent — re-runs skip already-applied patterns.
+
+## Platform tested on
+
+- `psemea.jfrog.io` (JFrog SaaS)
+- Virtual repos: fab-npm, demo-virtual-npm, prio-test-virtual (among 84 npm virtuals)
