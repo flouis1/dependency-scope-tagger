@@ -1,0 +1,4 @@
+{
+  "server_id": "psemea",
+  "internal_patterns": ["@org/*"]
+}
