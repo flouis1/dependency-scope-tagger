@@ -59,6 +59,62 @@ def _validate_method(method: str) -> None:
         raise ValueError(f"HTTP method not allowed: {method!r}")
 
 
+def _build_auth_header(
+    token: str | None, user: str | None, password: str | None
+) -> str | None:
+    if token:
+        return f"Bearer {token}"
+    if user and password:
+        cred = b64encode(f"{user}:{password}".encode()).decode()
+        return f"Basic {cred}"
+    return None
+
+
+def _ping_platform_url(
+    platform_url: str,
+    *,
+    token: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+    timeout: float = 10,
+) -> bool:
+    """Return True when Artifactory responds OK to /api/system/ping."""
+    url = f"{platform_url.rstrip('/')}/api/system/ping"
+    req = urllib.request.Request(url, method="GET")
+    auth = _build_auth_header(token, user, password)
+    if auth:
+        req.add_header("Authorization", auth)
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except urllib.error.HTTPError as e:
+        return e.code == 200
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def normalize_platform_url(
+    platform_url: str,
+    *,
+    token: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+) -> str:
+    """Ensure platform_url includes /artifactory when required by the instance."""
+    base = platform_url.rstrip("/")
+    if _ping_platform_url(base, token=token, user=user, password=password):
+        return base
+
+    if not base.endswith("/artifactory"):
+        candidate = f"{base}/artifactory"
+        if _ping_platform_url(candidate, token=token, user=user, password=password):
+            _log.info("Normalized platform URL to %s", candidate)
+            return candidate
+
+    return base
+
+
 class ArtifactoryClient:
     """REST client for Artifactory npm repository operations."""
 
@@ -71,7 +127,6 @@ class ArtifactoryClient:
         password: str | None = None,
         server_id: str | None = None,
     ) -> None:
-        self._platform_url = platform_url.rstrip("/") if platform_url else None
         self._token = token
         self._user = user
         self._password = password
@@ -79,8 +134,13 @@ class ArtifactoryClient:
 
         if server_id:
             _validate_server_id(server_id)
+            self._platform_url = platform_url.rstrip("/") if platform_url else None
         elif not platform_url:
             raise ValueError("Either server_id or platform_url is required")
+        else:
+            self._platform_url = normalize_platform_url(
+                platform_url, token=token, user=user, password=password
+            )
 
     # ------------------------------------------------------------------
     # Core HTTP
@@ -208,12 +268,7 @@ class ArtifactoryClient:
     # ------------------------------------------------------------------
 
     def _build_auth_header(self) -> str | None:
-        if self._token:
-            return f"Bearer {self._token}"
-        if self._user and self._password:
-            cred = b64encode(f"{self._user}:{self._password}".encode()).decode()
-            return f"Basic {cred}"
-        return None
+        return _build_auth_header(self._token, self._user, self._password)
 
     def _request_direct(
         self,

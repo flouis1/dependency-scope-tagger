@@ -10,6 +10,27 @@ PUBLIC_NPM_REGISTRY_HOSTS = ("registry.npmjs.org", "www.npmjs.com", "npmjs.org")
 _SEMVER_RE = re.compile(r"(\d+\.\d+\.\d+[^\s/]*)")
 _SCOPED_PATH_RE = re.compile(r"^(@[^/]+/[^/]+)/-/.*-(\d+\.\d+\.\d+[^/]*)\.tgz$")
 _UNSCOPED_PATH_RE = re.compile(r"^([^/]+)/-/[^/]*-(\d+\.\d+\.\d+[^/]*)\.tgz$")
+_METADATA_PREFIXES = frozenset({".npm", "npm"})
+
+
+def _strip_metadata_prefixes(parts: list[str]) -> list[str]:
+    """Drop Artifactory npm metadata folder prefixes (.npm/, npm/)."""
+    while parts and parts[0] in _METADATA_PREFIXES:
+        parts = parts[1:]
+    return parts
+
+
+def _find_scoped_segment(parts: list[str]) -> tuple[str, str] | None:
+    """Locate @scope/pkg directory pair anywhere in a storage path."""
+    for index in range(len(parts) - 1):
+        scope = parts[index]
+        pkg_short = parts[index + 1]
+        if not scope.startswith("@"):
+            continue
+        if pkg_short.startswith("@") or "/" in pkg_short or pkg_short.endswith(".tgz"):
+            continue
+        return scope, pkg_short
+    return None
 
 
 def _looks_like_npm_version(version: str) -> bool:
@@ -56,15 +77,16 @@ def parse_npm_name_from_custom_layout(artifact_path: str) -> tuple[str, str] | N
     if not path.endswith(".tgz"):
         return None
 
-    parts = path.split("/")
+    parts = _strip_metadata_prefixes(path.split("/"))
+    if len(parts) < 2:
+        return None
+
     filename = parts[-1]
     base_name = filename[:-4]
 
-    if parts[0].startswith("@") and len(parts) >= 3:
-        scope = parts[0]
-        pkg_short = parts[1]
-        if pkg_short.startswith("@") or "/" in pkg_short:
-            return None
+    scoped = _find_scoped_segment(parts)
+    if scoped and len(parts) >= 3:
+        scope, pkg_short = scoped
         full_name = f"{scope}/{pkg_short}"
         version = _extract_version_from_filename(base_name, full_name, pkg_short)
         if version:
@@ -73,6 +95,8 @@ def parse_npm_name_from_custom_layout(artifact_path: str) -> tuple[str, str] | N
 
     if len(parts) >= 2 and not parts[0].startswith("@"):
         pkg_short = parts[0]
+        if pkg_short in _METADATA_PREFIXES:
+            return None
         version = _extract_version_from_filename(base_name, pkg_short, pkg_short)
         if version:
             return pkg_short, version
@@ -96,11 +120,11 @@ def infer_npm_candidates_from_path(artifact_path: str) -> list[str]:
             add(parsed[0])
 
     path = artifact_path.strip("/")
-    parts = path.split("/")
-    if parts and parts[0].startswith("@") and len(parts) >= 2:
-        pkg_short = parts[1]
-        if not pkg_short.startswith("@"):
-            add(f"{parts[0]}/{pkg_short}")
+    parts = _strip_metadata_prefixes(path.split("/"))
+    scoped = _find_scoped_segment(parts)
+    if scoped:
+        scope, pkg_short = scoped
+        add(f"{scope}/{pkg_short}")
 
     return candidates
 

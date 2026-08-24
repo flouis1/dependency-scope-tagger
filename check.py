@@ -141,10 +141,15 @@ def cmd_check(args: argparse.Namespace) -> int:
     tarball_count = len(tarballs)
     log_info(f"Fetched {tarball_count} tarballs.")
 
-    index_result = index_packages(tarballs)
+    index_result = index_packages(tarballs, client, log=log_info)
     parsed_count = sum(len(g.artifacts) for g in index_result.groups.values())
     unparsed_count = len(index_result.unparsed)
     package_names = set(index_result.groups.keys())
+    for unparsed in index_result.unparsed:
+        log_warning(
+            f"skip artifact in {unparsed.repo}: unparsable npm name "
+            f"({unparsed.path} — {unparsed.reason})"
+        )
     log_info(
         f"Indexed {parsed_count} parsed, {unparsed_count} unparsed, "
         f"{len(package_names)} unique packages."
